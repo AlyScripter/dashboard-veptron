@@ -1,0 +1,58 @@
+# ==============================================================================
+# docker-compose.pipeline.yml — VEPTRON Rosbag Processing Pipeline (Fase 1-10)
+#
+# Build di Jetson (ARM64):
+#   docker-compose -f pipeline/docker/docker-compose.pipeline.yml --profile jetson build
+#
+# Build di PC/Laptop NVIDIA (x86_64):
+#   docker-compose -f pipeline/docker/docker-compose.pipeline.yml --profile x86 build
+#
+# Contoh jalankan manual:
+#   docker-compose -f pipeline/docker/docker-compose.pipeline.yml --profile jetson run --rm \
+#     pipeline-jetson run_pipeline.py --bag rosbags/Rosbag_Rute_03.bag --out outputs/output_rosbag_rute_03 --fast3
+# ==============================================================================
+version: "3.8"
+
+services:
+  pipeline-jetson:
+    profiles: ["jetson"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.jetson
+    image: veptron-rosbag-pipeline:latest
+    container_name: veptron-rosbag-pipeline
+    runtime: nvidia
+    network_mode: host
+    shm_size: "4gb"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - HF_HOME=/workspace/pipeline/.cache/huggingface
+      - YOLO_CONFIG_DIR=/workspace/pipeline/.cache/ultralytics
+    volumes:
+      - ..:/workspace/pipeline
+    working_dir: /workspace/pipeline
+
+  pipeline-x86:
+    profiles: ["x86"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.x86
+    image: veptron-rosbag-pipeline:latest
+    container_name: veptron-rosbag-pipeline
+    network_mode: host
+    shm_size: "4gb"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - HF_HOME=/workspace/pipeline/.cache/huggingface
+      - YOLO_CONFIG_DIR=/workspace/pipeline/.cache/ultralytics
+    volumes:
+      - ..:/workspace/pipeline
+    working_dir: /workspace/pipeline
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+

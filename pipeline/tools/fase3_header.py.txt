@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+r"""
+fase3_detection.py
+==================
+FASE 3 -- Deteksi objek & ekstraksi titik objek dari LiDAR MENTAH (dijalankan SEBELUM segmentasi).
+
+INPUT   : <out>/lidar/*.npy (mentah, tanpa label), rgb/, depth/, calib/calib_config.json, sync_table.csv
+PROSES  : YOLO11l-seg (+ByteTrack) -> titik LiDAR di dalam mask (tinggi di atas BIDANG TANAH, bukan z mentah)
+          -> buang tanah & dinding (RANSAC) -> DBSCAN, pilih klaster yang cocok depth ZED -> fit box 3D
+          (L-shape, prior ukuran per kelas) -> pass offline per-track: sambung track, konfirmasi track, yaw dari
+          permukaan mask+depth, kunci yaw per-track, konsistensi ukuran/jarak, isi celah, arah hidung.
+          Status per objek: lidar_ok / depth_only; yaw berbukti ditandai (yaw_evidence / yaw_confident).
+OUTPUT  : <out>/fase3_deteksi/objects/*.json, object_point_idx/*.npy, points/*.npy (N,7: x,y,z,intensity,ring,
+          time,class_id; class_id 0 kecuali titik objek 4 Vehicle / 5 Person), heights/*.npy (tinggi di atas tanah)
+          + fase3_deteksi/track_yaw_lock.json, ego_yaw.json, surface/ (cache), checkpoints/fase3_report.json
+
+KODE ALGORITMA diambil VERBATIM dari notebook fase3_deteksi_objek_baru_final_v29.ipynb (lihat penanda [SEL n]).
+Yang berubah hanya cara orkestrasi:
+  * semua pass offline (8a-0 ... 8d) bekerja pada "disk virtual" di memori (JSON per frame disimpan sebagai string
+    di RAM, perilaku baca/tulis identik dgn file) lalu ditulis SEKALI ke disk di akhir;
+  * tanpa plot / viewer / sel diagnostik (diagnosa skala depth, A/B mask-vs-bbox, diagnose_selection, ringkasan plot);
+  * checkpoint otomatis (fase3_report.json); DEPTH_SCALE dikunci 1.0 (keputusan notebook).
+"""
+import builtins
+import csv
+import gzip
+import io
+import math
+import os
+import shutil
+import sys
+import time
+import json as _json
+from collections import Counter, defaultdict
+from pathlib import Path, PurePosixPath
+
+import numpy as np
+import cv2
+from tqdm import tqdm
+
+from common import Checker, Paths, Timer, resolve_by_name
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# "Disk virtual" di memori untuk objects/*.json  (kode pass membaca/menulis lewat open()/json seperti biasa)
+# ----------------------------------------------------------------------------------------------------------------
+_builtin_open = builtins.open
+
+
+class MemPath:
+    def __init__(self, store, name):
+        self.store, self.name = store, name
+
+    def exists(self):
+        return self.name in self.store
+
+    def read(self):
+        if self.name not in self.store:
+            raise FileNotFoundError(self.name)
+        return self.store[self.name]
+
+    def __str__(self):
+        return f"<mem>/{self.name}"
+
+
+class MemDir:
+    def __init__(self):
+        self.store = {}
+
+    def __truediv__(self, name):
+        return MemPath(self.store, str(name))
+
+    def exists(self):
+        return True
+
+    def mkdir(self, *a, **k):
+        pass
+
+    def flush(self, real_dir):
+        real_dir = Path(real_dir)
+        real_dir.mkdir(parents=True, exist_ok=True)
+        for old in real_dir.glob("*.json"):
+            old.unlink()
+        for name, txt in self.store.items():
+            with _builtin_open(real_dir / name, "w", encoding="utf-8") as f:
+                f.write(txt)
+
+
+class _MemWriter:
+    def __init__(self, p):
+        self.p, self.buf = p, []
+
+    def write(self, s):
+        self.buf.append(s)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if exc[0] is None:
+            self.p.store[self.p.name] = "".join(self.buf)
+        return False
+
+
+def open(file, mode="r", *a, **k):          # noqa: A001  (sengaja menimpa open untuk disk virtual)
+    if isinstance(file, MemPath):
+        if "w" in mode:
+            return _MemWriter(file)
+        return io.StringIO(file.read())
+    return _builtin_open(file, mode, *a, **k)
+
+
+class _JsonShim:
+    """json biasa, kecuali dump() ke disk virtual: pakai encoder C (tanpa indent) -> jauh lebih cepat."""
+
+    def __getattr__(self, n):
+        return getattr(_json, n)
+
+    def dump(self, obj, fp, **kw):
+        if isinstance(fp, _MemWriter):
+            fp.write(_json.dumps(obj))
+        else:
+            _json.dump(obj, fp, **kw)
+
+
+json = _JsonShim()
+
+# ----------------------------------------------------------------------------------------------------------------
+# Konfigurasi (nilai dari sel config notebook) & global yang diisi configure()
+# ----------------------------------------------------------------------------------------------------------------
+VERBOSE_SKIP = False   # True = cetak tiap deteksi lemah yang dilewati (default mati: mengotori progress bar)
+DEPTH_SCALE = 1.0                # dikunci (diagnosa notebook: bukan bias skala murni)
+CANDIDATE_LABEL_FILTER = False
+FUSION_STRONG_OVERRIDE = True
+FUSION_STRONG_MIN_PTS = 20
+FUSION_STRONG_MAX_MAD_M = 0.5
+FUSION_STRONG_MIN_IOU = 0.60
+FUSION_STRONG_MAX_SHIFT_M = 2.5
+FUSION_STRONG_SHIFT_FRAC = 0.15
+
+BASE_DIR = OUT_DIR = POINTS_DIR = HEIGHT_DIR = PTIDX_DIR = PREVIEW_DIR = SURF_DIR = HEADING_OVERRIDE_FILE = None
+OBJ_DIR = MemDir()
+T_lidar_to_cam = T_cam_to_lidar = K = D = None
+IMG_W, IMG_H = 640, 360
+rows, candidates = [], []
+YOLO_MODEL = None
+
+
+def resolve(base_dir, stored_path, subfolder):
+    """Path di sync_table.csv bisa path Linux (WSL) atau Windows -> ambil nama file saja (tahan backslash)."""
+    return resolve_by_name(base_dir, stored_path, subfolder)

@@ -1,0 +1,36 @@
+# ==============================================================================
+# Dockerfile.jetson — VEPTRON Rosbag Processing Pipeline (NVIDIA Jetson ARM64)
+# Target: Jetson Xavier NX / AGX Xavier / Orin (L4T R35.x / JetPack 5.1.x)
+#
+# Build:
+#   docker build -f pipeline/docker/Dockerfile.jetson -t veptron-rosbag-pipeline:latest pipeline
+# ==============================================================================
+FROM nvcr.io/nvidia/l4t-pytorch:r35.2.1-pth2.0-py3
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HF_HOME=/workspace/pipeline/.cache/huggingface \
+    YOLO_CONFIG_DIR=/workspace/pipeline/.cache/ultralytics
+
+# Dependensi sistem untuk OpenCV headless & kompilasi ekstensi ringan
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender1 \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/pipeline
+
+# Instal dependensi Python pipeline (PyTorch & torchvision sudah ada di base L4T image)
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m pip install --upgrade pip && \
+    python3 -m pip install -r /tmp/requirements.txt
+
+# Entrypoint default: jalankan run_pipeline.py
+ENTRYPOINT ["python3"]
+CMD ["run_pipeline.py", "--help"]
+

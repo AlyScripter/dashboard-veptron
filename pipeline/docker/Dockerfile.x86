@@ -1,0 +1,32 @@
+# ==============================================================================
+# Dockerfile.x86 — VEPTRON Rosbag Processing Pipeline (PC / Laptop x86_64 NVIDIA GPU)
+#
+# Build:
+#   docker build -f pipeline/docker/Dockerfile.x86 -t veptron-rosbag-pipeline:latest pipeline
+# ==============================================================================
+FROM pytorch/pytorch:2.1.2-cuda12.1-cudnn8-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HF_HOME=/workspace/pipeline/.cache/huggingface \
+    YOLO_CONFIG_DIR=/workspace/pipeline/.cache/ultralytics
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender1 \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/pipeline
+
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m pip install --upgrade pip && \
+    python3 -m pip install -r /tmp/requirements.txt
+
+ENTRYPOINT ["python3"]
+CMD ["run_pipeline.py", "--help"]
+

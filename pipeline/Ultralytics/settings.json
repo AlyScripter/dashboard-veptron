@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "D:\\KULIAH SMT 7\\MAGANG\\dashboard-veptron\\pipeline\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "e021811d09f3da77672d43f07a1f418ec41ef6048a3aa04ea7c6b2465f225656",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
